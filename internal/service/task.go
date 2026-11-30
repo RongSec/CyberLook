@@ -19,7 +19,6 @@ import (
 	"asset-platform/internal/target"
 	"asset-platform/internal/tasklog"
 
-	"gorm.io/gorm"
 )
 
 // 超时（毫秒）：默认 1500ms，允许 50ms ~ 30s。
@@ -481,19 +480,21 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 	var asset model.Asset
 	// 主归属口径：同一 IP 多条归属时取 id 最小的那条（= 资产总览列表第一行），
 	// 服务的 asset_id 一律指向它，端口弹窗里也按这个口径标注「主归属」。
-	if err := config.DB.Where("ip = ?", ip).Order("id").First(&asset).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			// 主机资产不需要确认（默认已登记）；仅发现 web 服务才进入待处置
-			status := "confirmed"
-			if isWeb {
-				status = "pending"
-			}
-			asset = model.Asset{IP: ip, Source: "scan", Status: status}
-			config.DB.Create(&asset)
-			config.DB.Where("ip = ?", ip).Order("id").First(&asset)
-		} else {
-			return
+	// 同理用 Find+Limit：首次出现的主机是常态，First 未命中会打一条
+	// "record not found"，一次全量扫描能刷出上千条。
+	assetRes := config.DB.Where("ip = ?", ip).Order("id").Limit(1).Find(&asset)
+	if assetRes.Error != nil {
+		return
+	}
+	if assetRes.RowsAffected == 0 {
+		// 主机资产不需要确认（默认已登记）；仅发现 web 服务才进入待处置
+		status := "confirmed"
+		if isWeb {
+			status = "pending"
 		}
+		asset = model.Asset{IP: ip, Source: "scan", Status: status}
+		config.DB.Create(&asset)
+		config.DB.Where("ip = ?", ip).Order("id").Limit(1).Find(&asset)
 	} else if isWeb && asset.Owner == "" && asset.SystemName == "" &&
 		asset.Status == "confirmed" && asset.ConfirmedTitle == "" {
 		// 已有主机记录，后发现的 web 服务且尚未标注 → 转入待处置
@@ -501,7 +502,11 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 		asset.Status = "pending"
 	}
 	var svc model.Service
-	err := config.DB.Where("ip = ? AND port = ?", ip, p.Port).First(&svc).Error
+	// 用 Find+Limit 而不是 First：新端口（服务表里还没有这一行）是**常态**，
+	// First 未命中会先打一条 "record not found"，全量扫描时每个新端口一条，
+	// 日志被这一类"正常未命中"刷满，真正的错误反而看不见。
+	res := config.DB.Where("ip = ? AND port = ?", ip, p.Port).Limit(1).Find(&svc)
+	notFound := res.RowsAffected == 0
 
 	// 指纹：优先 urlscan 的指纹，回退 banner
 	fpStr := p.Fingerprint
@@ -516,7 +521,7 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 	// 旧值：上次扫描的 title/fingerprint
 	prevTitle := ""
 	prevFP := ""
-	if err != gorm.ErrRecordNotFound {
+	if !notFound {
 		prevTitle = svc.Title
 		prevFP = svc.Fingerprint
 	}
@@ -531,7 +536,7 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 	// 响应码/长度变化时留旧值（待处置里展示"旧→新"）
 	prevStatus := ""
 	prevLen := 0
-	if err != gorm.ErrRecordNotFound {
+	if !notFound {
 		prevStatus = svc.StatusCode
 		prevLen = svc.ContentLength
 	}
@@ -566,7 +571,7 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 	// 「待识别 N」永久挂在扫描页上不归零——用户以为在排队，其实永远不会跑。
 	needAI := isHTTP && (p.NeedAI || placeholder || strings.TrimSpace(p.Title) == "") && AIIdentifyReady()
 
-	if err == gorm.ErrRecordNotFound {
+	if notFound {
 		config.DB.Create(&model.Service{
 			AssetID: &asset.ID, IP: ip, Port: p.Port, Protocol: p.Protocol,
 			Service: p.Service, Banner: p.Banner, Title: p.Title, Fingerprint: fpStr,
