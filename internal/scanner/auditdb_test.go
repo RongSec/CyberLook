@@ -255,3 +255,58 @@ func TestPruneAuditByPolicyProtectsInFlight(t *testing.T) {
 		t.Errorf("kept=%d 期望 1", kept)
 	}
 }
+
+// TestEnsureAuditColumns 老库缺列时必须自动补齐。
+// 现场症状：节点 config.db 的 ipscan 表是早期版本，没有 CreatedAt，
+// CREATE TABLE IF NOT EXISTS 不补列，每条审计写入都报
+// "table ipscan has no column named CreatedAt" 然后静默丢弃。
+func TestEnsureAuditColumns(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	// 模拟早期表结构：只有前 4 列
+	if _, err := db.Exec(`CREATE TABLE ipscan (Project TEXT, Host TEXT, Port TEXT, Protocol TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE urlscan (Project TEXT, Host TEXT, Port TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureAuditColumns(db); err != nil {
+		t.Fatalf("补列失败: %v", err)
+	}
+	for table, want := range map[string][]string{
+		"ipscan":  {"CreatedAt", "Response", "Lenbody"},
+		"urlscan": {"CreatedAt", "Banner", "Protocol"},
+	} {
+		have := map[string]bool{}
+		rows, err := db.Query("PRAGMA table_info(" + table + ")")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, ctype string
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+				t.Fatal(err)
+			}
+			have[strings.ToLower(name)] = true
+		}
+		rows.Close()
+		for _, c := range want {
+			if !have[strings.ToLower(c)] {
+				t.Fatalf("%s 缺列 %s（补列未生效）", table, c)
+			}
+		}
+	}
+	// 补列后 INSERT 必须能走通（列顺序与 auditSchema 一致）
+	if _, err := db.Exec(`INSERT INTO ipscan
+		(Project,Host,Port,Protocol,Banner,Title,Os,Mid,StatusCode,Lenbody,Response,CreatedAt)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, "p", "1.1.1.1", "80", "tcp", "", "", "", "", "200", "1", "", "2026-11-30"); err != nil {
+		t.Fatalf("补列后写入失败: %v", err)
+	}
+}

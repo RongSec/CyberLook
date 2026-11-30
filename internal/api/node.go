@@ -77,29 +77,28 @@ func Heartbeat(c *gin.Context) {
 		pj, _ := json.Marshal(req.Projects)
 		config.DB.Model(&model.Node{}).Where("id = ?", id).Update("projects", string(pj))
 	}
-	// 被标记升级就下发指令；是否真正替换由 agent 比对 myVersion 决定，
-	// 这样即使节点上报的版本号有误（曾被降级过），也能强制拉回最新二进制
+	// 升级只走人工：心跳**不再**按版本差异自动下发升级指令。
+	//
+	// 为什么：控制文件 11MB，自动升级意味着任何一次"看起来该升级"的判定失误都会
+	// 让全集群在 30 秒一轮里下载 + 重启；上线实测过一个版本判据写错，导致三个节点
+	// 每 32 秒重启一次，全量扫描每个 IP 只扫到 11% 就被打断，39 分钟零完成。
+	// 现在心跳只回报"是否落后"，界面提示，由人决定什么时候推。
 	var node model.Node
 	needUpgrade := false
-	// 按节点架构比对：服务端内置 5 个架构的控制文件，指纹各不相同
 	latest := config.AgentVersionFor(req.Arch)
 	if err := config.DB.First(&node, id).Error; err == nil {
-		// 自动比对内容指纹：不一致（agent 代码真的变了）才下发升级。
-		// 指纹是二进制 SHA256 前 8 位，与平台版本号无关——平台发补丁版不再惊动全集群。
-		if req.Version != "" && latest != "unknown" && req.Version != latest {
-			needUpgrade = true
-		}
-		// 手动标记升级也触发
 		if node.UpgradeReq {
 			needUpgrade = true
 			config.DB.Model(&node).Update("upgrade_requested", false)
 		}
 	}
+	outdated := req.Version != "" && req.Version != latest
 	c.JSON(http.StatusOK, gin.H{
 		"message":       "ok",
 		"upgrade":       needUpgrade,
 		"uninstall":     node.UninstallReq,
 		"latestVersion": latest,
+		"outdated":      outdated,
 	})
 }
 

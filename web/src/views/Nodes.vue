@@ -8,8 +8,9 @@
             控制文件指纹 {{ latestVersion || '读取中…' }}
           </n-tag>
           <span class="muted" style="font-size:12px">
-            指纹 = 控制文件内容哈希，agent 代码没变就不会变；不一致时节点会在下次心跳自动更新。
-            容器节点更新的是容器内的副本，<b>重建容器会回到镜像版本</b>——要长期生效请更新镜像（`docker compose pull`）
+            版本 = 控制文件版本，只有 agent 行为变更才会变，平台发版不影响它。
+            <b>不会自动升级</b>：版本不一致时在节点右侧点「更新控制文件」，一次点击只推给该节点。
+            容器节点更新的是容器内副本，<b>重建容器会回到镜像版本</b>——要长期生效请更新镜像（`docker compose pull`）
           </span>
         </div>
       </template>
@@ -202,15 +203,15 @@ const columns = [
     title: '控制文件指纹', key: 'agentVersion', width: 150,
     render: row => {
       const v = row.agentVersion || '-'
-      // 旧控制器（v1.0.0 及更早）上报的是平台版本号（1.0.0），不是内容指纹。
-      // 这种节点必须更新一次控制器，否则永远对不上指纹。
-      const legacy = /^v?\d+\.\d+\.\d+$/.test(v)
+      // 旧控制器（v1.0.4 及更早）上报的是平台版本号或内容哈希，不是控制文件版本。
+      // 这种节点必须手动更新一次控制器，之后才会与中心按版本号对齐。
+      const legacy = /^v?\d+\.\d+\.\d+$/.test(v) || /^[0-9a-f]{8}$/.test(v)
       const outdated = v !== '-' && latestVersion.value && v !== latestVersion.value
       const color = legacy ? '#ef4444' : (outdated ? '#f59e0b' : '#22c55e')
-      const text = legacy ? `${v} (旧控制器)` : (outdated ? `${v} (旧)` : v)
+      const text = legacy ? `${v} (旧控制器)` : (outdated ? `${v} (待更新)` : v)
       return h('span', {
         style: `font-family:monospace;font-size:12px;color:${color}`,
-        title: legacy ? '旧版控制器上报的是平台版本号，没有内容指纹；点右侧「更新控制文件」' : ''
+        title: outdated ? '不会自动升级，点右侧「更新控制文件」' : ''
       }, text)
     }
   },

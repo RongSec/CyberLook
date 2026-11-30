@@ -387,11 +387,12 @@ func ReportUnit(taskID, nodeID uint, ip string, r UnitReport) {
 // sessionOf 该槽位在该任务上的会话行 id（拿不到返回 0，NoteSessionUnit 会跳过）。
 func sessionOf(taskID, nodeID uint) uint {
 	var at model.AgentTask
-	if err := config.DB.Where("task_id = ? AND node_id = ? AND batch_no = 0", taskID, nodeID).
-		Order("id").First(&at).Error; err == nil {
-		return at.ID
-	}
-	return 0
+	// 用 Find + Limit 而不是 First：First 查不到时返回 ErrRecordNotFound，
+	// GORM 会先打一条 "record not found" 日志。这条调用在节点轮询路径上，
+	// 每个节点每 2 秒一次——实测把真正的错误完全淹没了。
+	config.DB.Where("task_id = ? AND node_id = ? AND batch_no = 0", taskID, nodeID).
+		Order("id").Limit(1).Find(&at)
+	return at.ID
 }
 
 // RenewLease 续租该槽位的全部 leased 单元（心跳不带 ip 时的兜底）。
@@ -1062,3 +1063,24 @@ func runLocalUnit(taskID uint, opts scanner.ScanOptions, u *QueueUnit) {
 		u.IP, fd, fo, time.Since(t0).Round(time.Millisecond))
 }
 
+
+// PurgeDetachedUnits 清理没有对应任务行的队列单元。
+//
+// 任务正常删除时 DeleteTask 会连单元一起删；但历史版本删任务不彻底、
+// 或直接改库操作都会留下"任务行已不存在、单元还在"的孤岛——它们不再被任何
+// 调度器认领，只占空间，还让"队列残留"统计一直虚高。启动时清一次即可。
+func PurgeDetachedUnits() int64 {
+	if config.DB == nil {
+		return 0
+	}
+	tx := config.DB.Exec(`DELETE FROM task_units u
+		WHERE NOT EXISTS (SELECT 1 FROM scan_tasks t WHERE t.id = u.task_id)`)
+	if tx.Error != nil {
+		log.Printf("[queue] 清理无主单元失败: %v", tx.Error)
+		return 0
+	}
+	if tx.RowsAffected > 0 {
+		log.Printf("[queue] 清理无主单元 %d 条（对应任务已不存在）", tx.RowsAffected)
+	}
+	return tx.RowsAffected
+}

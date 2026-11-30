@@ -235,7 +235,16 @@ func CleanCaches(keys []string, retentionDays int, compact bool) CleanResult {
 			// 这里再挡一次，防止直接调接口误删。
 			res.Skipped = append(res.Skipped, key)
 		case "task_units":
-			res.Deleted[key] = deleteByTime("task_units", "updated_at", cutoff, "status IN ('done','failed_unit')")
+			// 结束态任务的单元全部可清（含 pending）：这类任务不会再被调度，
+			// pending 单元只是磁盘垃圾。旧实现只清 done/failed_unit，实测留下
+			// 一个已取消任务的 825 条 pending 永远不动。
+			where := "status IN ('done','failed_unit')"
+			if len(running) > 0 {
+				where = fmt.Sprintf("(%s) OR task_id NOT IN (%s)", where, uintList(running))
+			} else {
+				where = "" // 没有运行中的任务：全部都是残留
+			}
+			res.Deleted[key] = deleteByTime("task_units", "updated_at", cutoff, where)
 			touch["task_units"] = true
 		case "task_logs":
 			where := ""

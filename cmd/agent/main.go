@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -30,6 +28,7 @@ import (
 	// 也让镜像能跑在没有 tzdata 的极简 base 上）。TZ=Asia/Shanghai 依然生效。
 	_ "time/tzdata"
 
+	"asset-platform/internal/agentver"
 	"asset-platform/internal/scanner"
 	"github.com/RongSec/CyberLook-Scan/portscan"
 )
@@ -202,28 +201,15 @@ func agentReq(method, url string, body []byte) (*http.Response, error) {
 	return http.DefaultClient.Do(req)
 }
 
-// selfVersion 自身二进制的版本（数字版本号）
-// selfVersion 返回自身二进制的内容指纹（SHA256 前 8 位）。
+// selfVersion 上报给中心的控制文件版本。
 //
-// 与平台版本号解耦：只有 agent 代码真的变了，指纹才会变。
-// 之前上报的是 version.Version（平台版本），平台每发一版——哪怕只改了 server
-// 的识别逻辑——重新构建的 agent 二进制里都带着新版本串，全集群节点就被判定
-// 「控制文件需要升级」，白下载 11MB 再重启一轮。
+// 取值是编译期常量 internal/agentver.Version，与二进制内容、平台版本号都无关：
+//   - 不再用运行期 SHA256：server 与 agent 共享 internal 包，服务端改一行代码
+//     重新构建，哈希就变，节点被判定"落后"，白下 11MB。旧构建里这条判据还叠了
+//     "替换后回滚"，直接演成 32 秒一轮的升级-重启死循环。
+//   - 服务端也不再自动下发升级，只做比对与界面提示；什么时候推由人决定。
 func selfVersion() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return "unknown"
-	}
-	f, err := os.Open(exe)
-	if err != nil {
-		return "unknown"
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "unknown"
-	}
-	return hex.EncodeToString(h.Sum(nil))[:8]
+	return agentver.Version
 }
 
 var myVersion = "unknown"

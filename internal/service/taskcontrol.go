@@ -101,8 +101,17 @@ func RestartTask(id uint) error {
 		ClearTaskCtrl(id)
 		DropETAState(id)
 		queueNotifyOnce.Delete(id)
+		// 队列任务重跑复用已有单元（存活探测已完成，不再重探）。此时不能把
+		// alive_count / probe_offset 清零——页面会显示「存活 0 台」而队列里明明
+		// 有 1901 个待扫单元。有单元就把这两个数字按既有事实恢复。
+		var unitCnt int64
+		config.DB.Model(&model.TaskUnit{}).Where("task_id = ?", id).Count(&unitCnt)
+		probeOffset := 0
+		if unitCnt > 0 {
+			probeOffset = t.TotalIPs
+		}
 		config.DB.Model(&model.ScanTask{}).Where("id = ?", id).
-			Updates(map[string]interface{}{"status": "pending", "error": "", "probe_offset": 0, "alive_count": 0})
+			Updates(map[string]interface{}{"status": "pending", "error": "", "probe_offset": probeOffset, "alive_count": unitCnt})
 		StartTaskRun(id)
 		tasklog.AppendTS(id, "[队列] 任务已重跑：全部单元回炉（attempts/进度清零）")
 		go func() {

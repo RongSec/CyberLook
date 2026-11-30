@@ -101,6 +101,64 @@ CREATE TABLE IF NOT EXISTS urlscan (
 CREATE INDEX IF NOT EXISTS idx_urlscan_project ON urlscan(Project);
 `
 
+// auditColumns 审计表的目标列定义（与 auditSchema / INSERT 语句严格一致）。
+//
+// SQLite 的 ADD COLUMN 只支持"可空或带常量默认值"，这些列都是 TEXT 可空，
+// 老行补出来就是 NULL，读取侧按空字符串处理即可，不会破坏历史数据。
+var auditColumns = map[string][]struct{ Name, Type string }{
+	"ipscan": {
+		{"Project", "TEXT"}, {"Host", "TEXT"}, {"Port", "TEXT"}, {"Protocol", "TEXT"},
+		{"Banner", "TEXT"}, {"Title", "TEXT"}, {"Os", "TEXT"}, {"Mid", "TEXT"},
+		{"StatusCode", "TEXT"}, {"Lenbody", "TEXT"}, {"Response", "TEXT"}, {"CreatedAt", "TEXT"},
+	},
+	"urlscan": {
+		{"Project", "TEXT"}, {"Host", "TEXT"}, {"Port", "TEXT"}, {"Protocol", "TEXT"},
+		{"Banner", "TEXT"}, {"Title", "TEXT"}, {"Os", "TEXT"}, {"Mid", "TEXT"},
+		{"StatusCode", "TEXT"}, {"Lenbody", "TEXT"}, {"Response", "TEXT"}, {"CreatedAt", "TEXT"},
+	},
+}
+
+// ensureAuditColumns 对比 PRAGMA table_info 与目标列，缺什么补什么。
+// 表不存在时跳过（建表语句已经负责）；返回首个错误，不中断其他表。
+func ensureAuditColumns(db *sql.DB) error {
+	var firstErr error
+	for table, cols := range auditColumns {
+		rows, err := db.Query("PRAGMA table_info(" + table + ")")
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		have := map[string]bool{}
+		for rows.Next() {
+			var cid int
+			var name, ctype string
+			var notnull, pk int
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+				break
+			}
+			have[strings.ToLower(name)] = true
+		}
+		rows.Close()
+		if len(have) == 0 {
+			continue // 表还没建出来（或查询失败），交给建表语句
+		}
+		for _, c := range cols {
+			if have[strings.ToLower(c.Name)] {
+				continue
+			}
+			if _, err := db.Exec("ALTER TABLE " + table + " ADD COLUMN " + c.Name + " " + c.Type); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+	return firstErr
+}
+
 // auditWriter 一次扫描的审计写入器。跨 flush 批次串行写（内部 mutex + 单连接）。
 type auditWriter struct {
 	db      *sql.DB
@@ -148,6 +206,13 @@ func newAuditWriter(project string, logFn LogFunc) *auditWriter {
 		})
 		_ = db.Close()
 		return nil
+	}
+	// 老节点的 config.db 里 ipscan/urlscan 可能是更早的表结构（缺 CreatedAt 等列）。
+	// CREATE TABLE IF NOT EXISTS 对**已存在**的表什么都不做，于是每条审计写入都会
+	// 报 "table ipscan has no column named CreatedAt"，只打一行"旁路不影响扫描"，
+	// 数据实际全丢。实测节点升级后依旧如此。这里按目标列做差集补齐。
+	if err := ensureAuditColumns(db); err != nil {
+		logf(logFn, "[审计库] 补列失败（继续使用现有结构）: "+err.Error())
 	}
 	_ = db.Ping()
 	auditPathOnce.Do(func() { logf(logFn, "[审计库] 落库路径 "+dbPath) })

@@ -24,7 +24,8 @@ func TaskOverview(c *gin.Context) {
 	// 找本次执行的时间窗口（避免多次执行叠加）
 	startAt := time.Time{}
 	var run model.TaskRun
-	if err := config.DB.Where("task_id = ?", id).Order("started_at DESC").First(&run).Error; err == nil && run.StartedAt != nil {
+	config.DB.Where("task_id = ?", id).Order("started_at DESC").Limit(1).Find(&run)
+	if run.StartedAt != nil {
 		startAt = *run.StartedAt
 	}
 
@@ -102,7 +103,8 @@ func ListScheduledTasks(c *gin.Context) {
 	for i, t := range tasks {
 		out[i].ScanTask = t
 		var run model.TaskRun
-		if err := config.DB.Where("task_id = ?", t.ID).Order("started_at DESC").First(&run).Error; err == nil {
+		config.DB.Where("task_id = ?", t.ID).Order("started_at DESC").Limit(1).Find(&run)
+		if run.ID != 0 {
 			out[i].LastRun = &run
 		}
 		config.DB.Model(&model.TaskRun{}).Where("task_id = ?", t.ID).Count(&out[i].RunCount)
@@ -126,7 +128,10 @@ func ListTaskRuns(c *gin.Context) {
 func buildOverview(taskID uint, totalIPs, aliveIPs int) gin.H {
 	startAt := time.Time{}
 	var run model.TaskRun
-	if err := config.DB.Where("task_id = ?", taskID).Order("started_at DESC").First(&run).Error; err == nil && run.StartedAt != nil {
+	// 用 Find+Limit：任务从未执行过时没有 run 行，First 会先打一条
+	// "record not found" 错误日志——这个函数由列表页轮询调用，日志会被刷满。
+	config.DB.Where("task_id = ?", taskID).Order("started_at DESC").Limit(1).Find(&run)
+	if run.StartedAt != nil {
 		startAt = *run.StartedAt
 	}
 
