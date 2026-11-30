@@ -76,8 +76,11 @@ func CheckComplianceForService(svc model.Service, taskID uint) {
 			continue
 		}
 		var cr model.ComplianceResult
-		err := config.DB.Where("ip = ? AND port = ? AND rule_id = ?", svc.IP, svc.Port, rule.ID).First(&cr).Error
-		if err == gorm.ErrRecordNotFound {
+		// 新端口首次命中规则属于常态，First 未命中会打 record not found；
+		// 合规结果表随扫描线性增长，这类日志只会越来越吵。
+		crRes := config.DB.Where("ip = ? AND port = ? AND rule_id = ?", svc.IP, svc.Port, rule.ID).Limit(1).Find(&cr)
+		err := crRes.Error
+		if crRes.RowsAffected == 0 {
 			config.DB.Create(&model.ComplianceResult{
 				AssetID: svc.AssetID, IP: svc.IP, Port: svc.Port, RuleID: &rule.ID,
 				Status: want, DetectedAt: &now, LastSeen: &now,

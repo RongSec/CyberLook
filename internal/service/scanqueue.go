@@ -661,7 +661,10 @@ func NoteSessionUnit(sessionID uint, probesTotal, probesDone int64, ok bool) {
 	up := map[string]interface{}{
 		"total":       gorm.Expr("total + ?", probesTotal),
 		"scanned":     gorm.Expr("scanned + ?", probesDone),
-		"progress":    gorm.Expr("CASE WHEN total + ? > 0 THEN LEAST(100, (scanned + ?) * 100 / (total + ?)) ELSE 0 END", probesTotal, probesDone, probesTotal),
+		// 必须转 bigint 再乘 100：scanned 是 int4，单节点累计探针数超过 ~2140 万后
+		// (scanned * 100) 直接越界，UPDATE 报 "integer out of range (SQLSTATE 22003)"，
+		// 节点进度弹窗从此不再更新（实测 65 万端口级任务扫到 40% 就开始刷这个错）。
+		"progress":    gorm.Expr("CASE WHEN total + ? > 0 THEN LEAST(100, ((scanned + ?)::bigint * 100) / NULLIF(total + ?, 0)) ELSE 0 END", probesTotal, probesDone, probesTotal),
 		"eta_seconds": 0,
 	}
 	if !ok {
