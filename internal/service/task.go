@@ -610,6 +610,15 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 		})
 	}
 
+	// 指纹基线补空缺：端口已确认但基线指纹还是 0（老版本没算过指纹），
+	// 这次扫到了就补上——否则「同系统判定」永远缺第二重证据。
+	// 与 assets.confirmed_simhash 的补空缺口径一致：只补 0，不覆盖已有基线。
+	if svc.Confirmed && svc.ConfirmedSimhash == 0 && fp != 0 {
+		config.DB.Model(&model.Service{}).Where("id = ?", svc.ID).
+			Update("confirmed_simhash", fp)
+		svc.ConfirmedSimhash = fp
+	}
+
 	// 识别补全：端口已确认，但基线只是个占位串（HTTP / 404 Not Found / Generic HTTP Server），
 	// 这次拿到了真名字 → 静默把基线换成真名字。否则这条会一直挂在待处置的「新变更」里，
 	// 而它其实只是"当时没认出来、现在认出来了"。
