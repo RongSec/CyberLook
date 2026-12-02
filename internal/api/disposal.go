@@ -9,6 +9,7 @@ import (
 
 	"asset-platform/internal/config"
 	"asset-platform/internal/model"
+	"asset-platform/internal/scanner"
 	"asset-platform/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -91,6 +92,14 @@ func listDisposalItems() []DisposalItem {
 			it.LedgerCount = len(assets[svc.IP])
 		}
 
+		// 变更判定分三层（由宽到严），核心口径：只有"确实换了系统"才叫新变更。
+		//   1) 同一套系统（页面指纹一致 / 标题只是中英或缩写差别）→ 不打扰，标题沿用旧的
+		//   2) 识别补全（基线是 HTTP/404/登录页这类占位串，新值是真名字）→ 不打扰
+		//   3) 新值比基线更模糊（基线有名字，新值是占位串）→ 不打扰，保留旧基线
+		oldGeneric := scanner.GenericTitle(svc.ConfirmedTitle)
+		newGeneric := scanner.GenericTitle(svc.Title)
+		sameSystem := scanner.SameSystem(svc.ConfirmedTitle, svc.Title, svc.ConfirmedSimhash, svc.PageSimhash)
+
 		switch {
 		case !hasTrace:
 			// 没有任何登记/确认痕迹 → 主机级新出现
@@ -98,10 +107,10 @@ func listDisposalItems() []DisposalItem {
 		case !svc.Confirmed:
 			// 主机已登记，端口还没认过
 			it.Category = "port_new"
-		case strings.TrimSpace(svc.ConfirmedTitle) != strings.TrimSpace(svc.Title):
-			it.Category = "changed"
+		case sameSystem || oldGeneric || newGeneric:
+			continue
 		default:
-			continue // 确认过且没变化，不再打扰
+			it.Category = "changed"
 		}
 		items = append(items, it)
 	}
@@ -152,8 +161,10 @@ func confirmPorts(ip string) {
 	var svcs []model.Service
 	config.DB.Where("ip = ? AND (protocol ILIKE 'http%' OR service ILIKE '%http%')", ip).Find(&svcs)
 	for _, s := range svcs {
-		config.DB.Model(&model.Service{}).Where("id = ?", s.ID).
-			Update("confirmed_title", strings.TrimSpace(s.Title))
+		config.DB.Model(&model.Service{}).Where("id = ?", s.ID).Updates(map[string]interface{}{
+			"confirmed_title":   strings.TrimSpace(s.Title),
+			"confirmed_simhash": s.PageSimhash,
+		})
 	}
 }
 
@@ -195,8 +206,9 @@ func ConfirmByLedger(c *gin.Context) {
 			}
 			// 只写这一行的基线（标题为空也照写：空对空 = 无变化，避免永久"新变更"）
 			config.DB.Model(&model.Service{}).Where("id = ?", svc.ID).Updates(map[string]interface{}{
-				"confirmed":       true,
-				"confirmed_title": strings.TrimSpace(svc.Title),
+				"confirmed":         true,
+				"confirmed_title":   strings.TrimSpace(svc.Title),
+				"confirmed_simhash": svc.PageSimhash,
 			})
 			if !touchedAssets[ip] {
 				touchAssetConfirmed(ip, svc.Title, svc.PageSimhash)

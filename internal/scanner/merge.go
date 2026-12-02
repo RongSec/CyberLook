@@ -52,6 +52,64 @@ func MergeIdentification(old, new string) (string, string, bool) {
 	return new, "tscan", true
 }
 
+// GenericTitle 是否是"没有业务信息量"的标题：通用词或占位串（HTTP / 404 / 登录页…）。
+//
+// 供待处置分类使用：基线是占位串、新值是真正的产品名，属于「识别补全」，
+// 不是系统变更；反过来新值比旧值更模糊时也不该打扰人。
+func GenericTitle(s string) bool {
+	if isGenericTitle(s) {
+		return true
+	}
+	if PlaceholderTitle(s, "") {
+		return true
+	}
+	// 默认页/主机名类标题：有字面内容，但不指向任何业务系统。
+	// 实测基线里出现过 "localhost.localdomain"（Tomcat 默认主机名）、
+	// "IIS Windows Server"、"Apache2 Debian Default Page" 这类，必须按占位处理。
+	low := strings.ToLower(strings.TrimSpace(s))
+	if low == "" {
+		return true
+	}
+	if strings.HasPrefix(low, "localhost") || strings.Contains(low, ".localdomain") ||
+		strings.HasPrefix(low, "welcome to ") || strings.Contains(low, "default page") ||
+		strings.HasPrefix(low, "http status ") || strings.HasPrefix(low, "error ") ||
+		low == "iis windows server" || low == "default web site" || low == "test page" ||
+		low == "apache http server test page" || low == "site not found" {
+		return true
+	}
+	// 以 HTTP 状态码开头的标题（"400 The plain HTTP request was sent to HTTPS port"、
+	// "404 Not Found"、"500 Internal Server Error"）都是错误页/协议提示，不是业务名。
+	if len(low) >= 3 && low[0] >= '0' && low[0] <= '9' && low[1] >= '0' && low[1] <= '9' &&
+		low[2] >= '0' && low[2] <= '9' && (len(low) == 3 || low[3] == ' ') {
+		return true
+	}
+	return isIPOnly(low)
+}
+
+// isIPOnly 标题就是一个 IP（端口反查/默认页常见），没有任何业务含义。
+func isIPOnly(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) != 4 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" || len(p) > 3 {
+			return false
+		}
+		n := 0
+		for _, r := range p {
+			if r < '0' || r > '9' {
+				return false
+			}
+			n = n*10 + int(r-'0')
+		}
+		if n > 255 {
+			return false
+		}
+	}
+	return true
+}
+
 // isGenericTitle 是否是通用标题（无信息量）
 func isGenericTitle(s string) bool {
 	if s == "" {
@@ -60,7 +118,12 @@ func isGenericTitle(s string) bool {
 	lower := strings.ToLower(strings.TrimSpace(s))
 	switch lower {
 	case "login", "loading...", "loading", "not found", "index", "home",
-		"welcome", "管理登录", "登录", "loading…", "欢迎登录":
+		"welcome", "管理登录", "登录", "loading…", "欢迎登录",
+		// 只描述"这是个管理界面"、不指向任何业务系统的写法：
+		// 浪潮 BMC 页面标题有时是中文、有时是 Management System，按变更处理纯属打扰。
+		"management system", "management console", "管理界面", "管理页面",
+		"管理系统", "管理平台", "管理后台", "系统", "system", "console",
+		"web management", "web console", "device management", "admin console":
 		return true
 	}
 	// 纯数字/符号

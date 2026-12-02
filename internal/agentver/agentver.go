@@ -13,4 +13,7 @@
 package agentver
 
 // Version 控制文件版本。只有 agent 代码行为变更时才手动递增。
-const Version = "agent-1"
+//
+// agent-2：扫描结果新增 pageSimhash（节点侧算页面指纹）。老 agent 不带这个字段，
+// 服务端会退回标题语义判定——能识别中英同义，但少了"页面是否真变"这一重证据。
+const Version = "agent-2"

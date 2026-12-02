@@ -1708,6 +1708,18 @@ func ApplyIdentResult(svc model.Service, r IdentResult) bool {
 		usableTitle = false
 	}
 	titleWritten := false
+	// 双重判定：模型给的名字如果只是旧标题的另一种写法（中文↔英文、缩写展开、
+	// 加"系统/平台/登录"后缀），不算变更，沿用旧标题。
+	// 之前没这道闸门，模型这次答中文、下次答英文，每轮都把 prev_title 写成另一语言，
+	// 待处置页就出现一片"新变更"，实际是同一套系统。
+	if usableTitle && TitleClear(svc.Title) && scanner.SameSystem(svc.Title, r.Title, svc.PageSimhash, 0) {
+		usableTitle = false
+	}
+	// 模型有时会退化成"Management System / 登录页"这类没信息量的名字，
+	// 已有具体产品名时不允许被它覆盖。
+	if usableTitle && scanner.GenericTitle(r.Title) && !scanner.GenericTitle(svc.Title) {
+		usableTitle = false
+	}
 	if r.Confidence >= bar && usableTitle && r.Title != svc.Title {
 		updates["title"] = truncateStr(r.Title, 300)
 		updates["title_source"] = titleSourceOf(r)

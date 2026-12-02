@@ -33,6 +33,12 @@ type ScanResult struct {
 	StatusCode    string `json:"statusCode"`    // HTTP 响应码
 	ContentLength int    `json:"contentLength"` // 响应体长度
 	Response      string `json:"-"`             // 响应体（仅用于算页面指纹，不入库）
+	// PageSimhash 页面内容 SimHash（64 位）。
+	//
+	// 必须由 agent 算好再传：Response 是 json:"-"（几十 KB 的正文不进上报包），
+	// 服务端拿到的永远是空串 → 页面指纹恒为 0 → 「同系统判定」的第二重失效。
+	// 线上表现就是标题中英翻转一律被标成「新变更」。
+	PageSimhash   uint64 `json:"pageSimhash,omitempty"`
 	OS            string `json:"os"`
 	Mid           string `json:"mid"`
 	// Source 识别来源（probe / web-rule / spa-rule / tls-cert / http-title / port-hint …）

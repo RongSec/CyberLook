@@ -514,8 +514,12 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 		fpStr = p.Banner
 	}
 
-	// 页面内容指纹：仅当有响应体时计算
-	fp := similarity.Fingerprint(p.Response)
+	// 页面内容指纹：节点侧已算好（p.PageSimhash）；老 agent 不传时退回用响应体算。
+	// 服务端拿不到响应体（json:"-"）时这里是 0，判定会退回标题语义层。
+	fp := p.PageSimhash
+	if fp == 0 {
+		fp = similarity.Fingerprint(p.Response)
+	}
 
 	// ===== 新旧识别合并 =====
 	// 旧值：上次扫描的 title/fingerprint
@@ -526,8 +530,14 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 		prevFP = svc.Fingerprint
 	}
 
-	// 合并 title（语义一致用旧，避免无意义"新变更"）
-	mergedTitle, titleSrc, titleChanged := scanner.MergeIdentification(prevTitle, p.Title)
+	// 合并 title：**双重判定**（页面指纹 + 标题同义）。
+	// 同一套系统只是中英叫法不同（统一管理控制台 ↔ Unified Management Console）
+	// 时沿用旧标题、不标变更；只有页面指纹和标题都指向"换了系统"才算变更。
+	prevSim := uint64(0)
+	if !notFound {
+		prevSim = svc.PageSimhash
+	}
+	mergedTitle, titleSrc, titleChanged := scanner.MergeIdentificationWithSim(prevTitle, p.Title, prevSim, fp)
 	if titleChanged && prevTitle != "" {
 		// 有变更，保存旧值用于对比
 		svc.PrevTitle = prevTitle
@@ -598,6 +608,18 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 			"last_task_id": taskID, // 只更新「最近扫到」，不动首次归属
 			"ai_need": needAI,
 		})
+	}
+
+	// 识别补全：端口已确认，但基线只是个占位串（HTTP / 404 Not Found / Generic HTTP Server），
+	// 这次拿到了真名字 → 静默把基线换成真名字。否则这条会一直挂在待处置的「新变更」里，
+	// 而它其实只是"当时没认出来、现在认出来了"。
+	if svc.Confirmed && scanner.GenericTitle(svc.ConfirmedTitle) && !scanner.GenericTitle(p.Title) &&
+		strings.TrimSpace(mergedTitle) != "" {
+		config.DB.Model(&model.Service{}).Where("id = ?", svc.ID).Updates(map[string]interface{}{
+			"confirmed_title":   strings.TrimSpace(mergedTitle),
+			"confirmed_simhash": fp,
+		})
+		svc.ConfirmedTitle = strings.TrimSpace(mergedTitle)
 	}
 
 	// 内容变更检测：与「确认时的指纹」比对，而不是和台账标题比

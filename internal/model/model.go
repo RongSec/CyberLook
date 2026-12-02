@@ -106,7 +106,11 @@ type Service struct {
 	// 之前基线只有 assets.confirmed_title 一个值（IP 级），多端口 IP 必然互相误判成"新变更"，
 	// 而且按台账确认时对 source=scan 的资产不写基线 → 确认完立刻又变"新变更"，永远确认不掉。
 	ConfirmedTitle string     `gorm:"column:confirmed_title" json:"confirmedTitle"`
-	FirstSeen      *time.Time `gorm:"column:first_seen" json:"firstSeen"`
+	// ConfirmedSimhash 确认该端口时的页面指纹（端口级基线，与 ConfirmedTitle 配对）。
+	// 「同一套系统」的判定要标题同义 + 页面指纹双证据；只有标题时，
+	// 中英两种写法（统一管理控制台 / Unified Management Console）会反复互判成"新变更"。
+	ConfirmedSimhash uint64     `gorm:"column:confirmed_simhash;default:0" json:"-"`
+	FirstSeen        *time.Time `gorm:"column:first_seen" json:"firstSeen"`
 	LastSeen       *time.Time `gorm:"column:last_seen" json:"lastSeen"`
 	TaskID         uint       `gorm:"column:task_id;default:0;index" json:"taskId"`          // 首次发现它的任务
 	LastTaskID     uint       `gorm:"column:last_task_id;default:0;index" json:"lastTaskId"` // 最近一次扫到它的任务

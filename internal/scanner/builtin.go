@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"asset-platform/internal/similarity"
 	"asset-platform/internal/target"
 	"github.com/RongSec/CyberLook-Scan/portscan"
 	"github.com/RongSec/CyberLook-Scan/svcid"
@@ -599,7 +600,11 @@ func mapService(sv svcid.Service) ScanResult {
 	if fp == "" {
 		fp = strings.Join(sv.Evidence, ",")
 	}
+	// 页面指纹在**节点侧**算：sv.Body 只在本进程内存里存在，上报包里带不出去
+	// （Response 标记为 json:"-"），不在这一步算就等于永远没有指纹。
+	sim := similarity.Fingerprint(sv.Body)
 	return ScanResult{
+		PageSimhash:   sim,
 		IP:            sv.IP,
 		Port:          sv.Port,
 		Protocol:      proto,
