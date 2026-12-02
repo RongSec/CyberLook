@@ -63,6 +63,18 @@ func (b *Breaker) Success(id uint, latency time.Duration) {
 	st.LastAt = time.Now()
 }
 
+// SetLastError 只记录最近一次错误，不动熔断计数——手动「测试」按钮失败时用：
+// 测试失败多半是配置问题，要在列表上显示出来；但熔断应由真实调用驱动，
+// 不能因为有人在弹窗里点了几次测试就把正常的 profile 熔断掉。
+func (b *Breaker) SetLastError(id uint, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st := b.get(id)
+	st.LastError = err.Error()
+	st.LastAt = time.Now()
+	st.LatencyMs = 0
+}
+
 // Fail 记录一次失败；达到阈值则熔断
 //
 // deterministic=true 表示确定性失败（密钥无效、无余额、模型不存在），首次即熔断；

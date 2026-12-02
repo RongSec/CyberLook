@@ -598,7 +598,7 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 		if prevLen != p.ContentLength && prevLen != 0 {
 			svc.PrevContentLength = prevLen
 		}
-		config.DB.Model(&svc).Updates(map[string]interface{}{
+		upd := map[string]interface{}{
 			"protocol": p.Protocol, "service": p.Service, "banner": p.Banner,
 			"prev_status_code": svc.PrevStatusCode, "prev_content_length": svc.PrevContentLength,
 			"title": p.Title, "fingerprint": fpStr, "status_code": p.StatusCode,
@@ -607,7 +607,14 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 			"last_seen": now, "asset_id": asset.ID, "miss_count": 0,
 			"last_task_id": taskID, // 只更新「最近扫到」，不动首次归属
 			"ai_need": needAI,
-		})
+		}
+		// 标题真的换了 → 上一次的模型仲裁结论作废（那是针对旧名字对的结论）
+		if titleChanged {
+			upd["identity_verdict"] = ""
+			upd["identity_verdict_note"] = ""
+			upd["identity_checked_at"] = nil
+		}
+		config.DB.Model(&svc).Updates(upd)
 	}
 
 	// 指纹基线补空缺：端口已确认但基线指纹还是 0（老版本没算过指纹），

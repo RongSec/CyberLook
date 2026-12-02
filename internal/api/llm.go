@@ -235,6 +235,9 @@ func TestLlmProfile(c *gin.Context) {
 	}
 	latency, reply, err := llm.TestProfile(&p)
 	if err != nil {
+		// 测试失败也如实记录：列表页显示"异常 N 次"，但失败的确定性较高（配置错），
+		// 不计入熔断次数——熔断只应由真实调用触发。
+		llm.GlobalBreaker().SetLastError(uint(p.ID), err)
 		msg := err.Error()
 		hint := ""
 		if strings.Contains(msg, "EOF") || strings.Contains(msg, "connection reset") {
@@ -251,6 +254,9 @@ func TestLlmProfile(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": false, "latencyMs": latency, "error": msg, "hint": hint})
 		return
 	}
+	// 成功的测试也要进熔断统计：列表页的"状态"列读的是这里的延迟，
+	// 之前测试成功但列表一直显示"未测试"，就是因为只回了弹窗、没记状态。
+	llm.GlobalBreaker().Success(uint(p.ID), time.Duration(latency)*time.Millisecond)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "latencyMs": latency, "reply": reply})
 }
 

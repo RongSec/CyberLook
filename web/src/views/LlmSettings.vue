@@ -469,7 +469,9 @@ async function testProfile(id, inModal = false) {
         positiveText: '知道了',
       })
     }
-    if (!inModal) load()
+    // 弹窗里测完也刷一次列表：状态列读的是服务端熔断统计，
+    // 不刷新的话用户会看到"弹窗说成功、列表还是未测试"的精神分裂。
+    load()
   } catch (e) {
     message.error(e.response?.data?.error || '测试失败')
   } finally {

@@ -110,7 +110,12 @@ type Service struct {
 	// 「同一套系统」的判定要标题同义 + 页面指纹双证据；只有标题时，
 	// 中英两种写法（统一管理控制台 / Unified Management Console）会反复互判成"新变更"。
 	ConfirmedSimhash uint64     `gorm:"column:confirmed_simhash;default:0" json:"-"`
-	FirstSeen        *time.Time `gorm:"column:first_seen" json:"firstSeen"`
+	// IdentityVerdict 模型仲裁结论：same / diff / unclear（空=未仲裁）。
+	// 规则（指纹+标题同义）判不下来时，由模型拿着两边的名字和证据做兜底判定。
+	IdentityVerdict     string     `gorm:"column:identity_verdict;default:''" json:"identityVerdict,omitempty"`
+	IdentityVerdictNote string     `gorm:"column:identity_verdict_note;default:''" json:"identityVerdictNote,omitempty"`
+	IdentityCheckedAt   *time.Time `gorm:"column:identity_checked_at" json:"identityCheckedAt,omitempty"`
+	FirstSeen           *time.Time `gorm:"column:first_seen" json:"firstSeen"`
 	LastSeen       *time.Time `gorm:"column:last_seen" json:"lastSeen"`
 	TaskID         uint       `gorm:"column:task_id;default:0;index" json:"taskId"`          // 首次发现它的任务
 	LastTaskID     uint       `gorm:"column:last_task_id;default:0;index" json:"lastTaskId"` // 最近一次扫到它的任务

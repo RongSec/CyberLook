@@ -77,6 +77,7 @@ func main() {
 		service.CleanupOldFaults()       // 启动时先清一次
 		service.CleanupOrphanPipelines() // 清理崩溃残留的孤儿断点
 		service.PurgeDetachedUnits()     // 清掉没有任务行的队列单元（历史残留）
+		service.StartIdentityArbiter()   // 规则判不下来的变更，由模型兜底仲裁
 		// 上一版每次渲染都新建 chromium profile，被 kill 时会留在 /tmp；启动时扫一遍
 		if n, sz := scanner.CleanStaleChromeProfiles(); n > 0 {
 			log.Printf("[browser] 清理 %d 个遗留 chromium 临时目录（%.1f MB）", n, float64(sz)/1048576)

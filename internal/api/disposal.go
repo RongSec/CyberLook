@@ -98,7 +98,10 @@ func listDisposalItems() []DisposalItem {
 		//   3) 新值比基线更模糊（基线有名字，新值是占位串）→ 不打扰，保留旧基线
 		oldGeneric := scanner.GenericTitle(svc.ConfirmedTitle)
 		newGeneric := scanner.GenericTitle(svc.Title)
-		sameSystem := scanner.SameSystem(svc.ConfirmedTitle, svc.Title, svc.ConfirmedSimhash, svc.PageSimhash)
+		// 双重判定的兜底是模型仲裁（identityarbiter）：规则判不下来时由模型
+		// 拿着两边的名字和证据做结论。模型判 same 的记录在仲裁时已自动沿用旧标题。
+		sameSystem := svc.IdentityVerdict == "same" ||
+			scanner.SameSystem(svc.ConfirmedTitle, svc.Title, svc.ConfirmedSimhash, svc.PageSimhash)
 
 		switch {
 		case !hasTrace:
