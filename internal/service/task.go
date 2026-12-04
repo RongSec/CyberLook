@@ -493,7 +493,9 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 			status = "pending"
 		}
 		asset = model.Asset{IP: ip, Source: "scan", Status: status}
-		config.DB.Create(&asset)
+		if err := config.DB.Create(&asset).Error; err != nil {
+			log.Printf("[入库] 资产 %s 创建失败: %v", ip, err)
+		}
 		config.DB.Where("ip = ?", ip).Order("id").Limit(1).Find(&asset)
 	} else if isWeb && asset.Owner == "" && asset.SystemName == "" &&
 		asset.Status == "confirmed" && asset.ConfirmedTitle == "" {
@@ -582,7 +584,7 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 	needAI := isHTTP && (p.NeedAI || placeholder || strings.TrimSpace(p.Title) == "") && AIIdentifyReady()
 
 	if notFound {
-		config.DB.Create(&model.Service{
+		if err := config.DB.Create(&model.Service{
 			AssetID: &asset.ID, IP: ip, Port: p.Port, Protocol: p.Protocol,
 			Service: p.Service, Banner: p.Banner, Title: p.Title, Fingerprint: fpStr,
 			StatusCode: p.StatusCode, ContentLength: p.ContentLength, PageSimhash: fp,
@@ -590,7 +592,10 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 			AiNeed: needAI,
 			FirstSeen: &now, LastSeen: &now,
 			TaskID: taskID, LastTaskID: taskID, // 首次发现归本任务
-		})
+		}).Error; err != nil {
+			// 服务丢失是资产测绘的硬伤，宁可吵也不静默丢
+			log.Printf("[入库] 服务 %s:%d 写库失败: %v", ip, p.Port, err)
+		}
 	} else {
 		if prevStatus != p.StatusCode && prevStatus != "" {
 			svc.PrevStatusCode = prevStatus
@@ -614,7 +619,9 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 			upd["identity_verdict_note"] = ""
 			upd["identity_checked_at"] = nil
 		}
-		config.DB.Model(&svc).Updates(upd)
+		if err := config.DB.Model(&svc).Updates(upd).Error; err != nil {
+			log.Printf("[入库] 服务 %s:%d 更新失败: %v", ip, p.Port, err)
+		}
 	}
 
 	// 指纹基线补空缺：端口已确认但基线指纹还是 0（老版本没算过指纹），
