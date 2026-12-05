@@ -44,10 +44,24 @@ const (
 	// LeaseTTL 单元租约时长。agent 心跳每 2s 续租一次，60s = 30 拍容错窗口；
 	// reaper 每 10s 扫一轮 → 节点崩溃后最坏 70s 单元回池（验收 F5 预算）。
 	LeaseTTL = 60 * time.Second
+
 	// UnitMaxAttempts 领取次数上限：同一 IP 连续搞挂 3 个槽位（节点崩溃/回收）
 	// 判 failed_unit 隔离，无限重试只会拖死任务收敛。
 	UnitMaxAttempts = 3
 )
+
+// progress 写库节流（见 ReportUnit）：每单元 15s 才落库一次，降低重扫期间 DB 写放大。
+// agent 心跳 2s 一次，节流后写次数约降 87%；租约最坏剩余 45s，回收不受影响。
+var (
+	unitWriteInterval = 15 * time.Second
+	unitWriteMu       sync.Mutex
+	unitWriteAt       = map[string]time.Time{}
+)
+
+// unitWriteKey 节流 map 的键：任务|IP|节点。
+func unitWriteKey(taskID uint, ip string, nodeID uint) string {
+	return strconv.FormatUint(uint64(taskID), 10) + "|" + ip + "|" + strconv.FormatUint(uint64(nodeID), 10)
+}
 
 // UseIPQueue 全局默认开关（env USE_IP_QUEUE；默认开，"false"/"0" 关闭回退分片制）。
 func UseIPQueue() bool {
@@ -352,15 +366,26 @@ func ReportUnit(taskID, nodeID uint, ip string, r UnitReport) {
 	}
 	switch r.Status {
 	case "done":
-		CompleteUnit(taskID, nodeID, ip, r.ProbesDone, r.OpenFound, true)
+		CompleteUnit(taskID, nodeID, ip, r.ProbesDone, r.OpenFound, r.Identified, true)
 		NoteSessionUnit(sessionOf(taskID, nodeID), r.ProbesTotal, r.ProbesDone, true)
 		go CheckQueueDone(taskID)
 	case "failed":
-		CompleteUnit(taskID, nodeID, ip, r.ProbesDone, r.OpenFound, false)
+		CompleteUnit(taskID, nodeID, ip, r.ProbesDone, r.OpenFound, r.Identified, false)
 		NoteSessionUnit(sessionOf(taskID, nodeID), r.ProbesTotal, r.ProbesDone, false)
 		go CheckQueueDone(taskID)
 	default: // progress：续租 + 实时读数
 		now := time.Now()
+		// 写库节流：agent 心跳 2s 一次，重扫期间这一条 UPDATE 是慢 SQL 的最大来源。
+		// 每单元 15s 才真正落库一次（LeaseTTL 的 1/4）：租约最坏剩余 45s，回收不受影响；
+		// 内存里保留最后一次读数，单元结算时由 CompleteUnit 精确落最终值。
+		wkey := unitWriteKey(taskID, ip, nodeID)
+		unitWriteMu.Lock()
+		if last, ok := unitWriteAt[wkey]; ok && now.Sub(last) < unitWriteInterval {
+			unitWriteMu.Unlock()
+			return
+		}
+		unitWriteAt[wkey] = now
+		unitWriteMu.Unlock()
 		updates := map[string]interface{}{"lease_expire": now.Add(LeaseTTL), "updated_at": now}
 		if r.ProbesDone >= 0 {
 			// 单调保护：乱序/迟到的心跳不回卷进度
@@ -409,17 +434,24 @@ func RenewLease(taskID, nodeID uint, ip string) error {
 // CompleteUnit 单元终态。
 // ok=true → done（probes_done/open_found 取最大值落账）；
 // ok=false → 打回 pending（attempts 已在 claim 时 +1，≥上限即隔离 failed_unit）。
-func CompleteUnit(taskID, nodeID uint, ip string, probesDone, openFound int64, ok bool) {
+func CompleteUnit(taskID, nodeID uint, ip string, probesDone, openFound, identified int64, ok bool) {
 	now := time.Now()
+	defer delete(unitWriteAt, unitWriteKey(taskID, ip, nodeID))
 	if ok {
+		updates := map[string]interface{}{
+			"status":       model.UnitDone,
+			"probes_done":  gorm.Expr("GREATEST(probes_done, ?)", probesDone),
+			"open_found":   gorm.Expr("GREATEST(open_found, ?)", openFound),
+			"lease_expire": nil, "updated_at": now,
+		}
+		// 结算时的识别数也要落：progress 阶段识别往往还没跑完（干净栈实测
+		// 结算后 identified=0），只靠租约期心跳会把最终识别数丢掉。
+		if identified > 0 {
+			updates["identified"] = identified
+		}
 		res := config.DB.Model(&model.TaskUnit{}).
 			Where("task_id = ? AND ip = ? AND node_id = ? AND status = ?", taskID, ip, nodeID, model.UnitLeased).
-			Updates(map[string]interface{}{
-				"status":       model.UnitDone,
-				"probes_done":  gorm.Expr("GREATEST(probes_done, ?)", probesDone),
-				"open_found":   gorm.Expr("GREATEST(open_found, ?)", openFound),
-				"lease_expire": nil, "updated_at": now,
-			})
+			Updates(updates)
 		if res.Error != nil {
 			log.Printf("[队列] 单元 done 落库失败 task=%d ip=%s: %v", taskID, ip, res.Error)
 		}

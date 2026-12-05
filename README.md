@@ -13,6 +13,14 @@
 
 ---
 
+## 部署须知
+
+- **compose 里 `container_name` 是写死的**（asset-server 等）。同一台机器想跑第二套
+  （测试栈/验证栈）必须复制 compose 并替换 `container_name`，否则报容器名冲突。
+  数据卷/网络用 `COMPOSE_PROJECT_NAME` 隔离即可。
+- agent 的上报地址默认服务名 `server`；跨机部署时改 compose 里 agent 的
+  `-server` 参数为宿主可达地址。
+
 ## 0. 这份文档想解决什么
 
 大多数"资产扫描系统"交付的是**一次扫描的结果**：导出一张表，人看一眼，然后就过期了。

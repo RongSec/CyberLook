@@ -94,6 +94,16 @@ var cacheDefs = []cacheDef{
 		Desc: "系统自动生成的故障/告警记录（默认另有 30 天自动清理）",
 		Table: "faults", TimeCol: "created_at",
 	},
+	{
+		Key: "agent_tasks", Label: "节点任务残骸",
+		Desc: "节点分片/指令记录，含最多 200KB 的终端回显，是除 AI 报文外的第二大增长点",
+		Table: "agent_tasks", TimeCol: "created_at", Note: "运行中任务的分片不会被删除",
+	},
+	{
+		Key: "task_runs", Label: "任务运行批次",
+		Desc: "每次重跑任务新增一行运行批次记录",
+		Table: "task_runs", TimeCol: "created_at", Note: "运行中任务的批次不会被删除",
+	},
 }
 
 // CacheStat 统计当前各类缓存占用与数据库总量
@@ -261,6 +271,21 @@ func CleanCaches(keys []string, retentionDays int, compact bool) CleanResult {
 			touch["faults"] = true
 		case "page_shots":
 			res.Deleted[key] = cleanPageShots(cutoff)
+		case "agent_tasks":
+			// 运行中任务的分片与指令保留；其余（含 TaskID=0 的指令记录）按时间清理
+			where := "status <> 'running'"
+			if len(running) > 0 {
+				where = fmt.Sprintf("(%s) AND (task_id = 0 OR task_id NOT IN (%s))", where, uintList(running))
+			}
+			res.Deleted[key] = deleteByTime("agent_tasks", "created_at", cutoff, where)
+			touch["agent_tasks"] = true
+		case "task_runs":
+			where := ""
+			if len(running) > 0 {
+				where = fmt.Sprintf("task_id NOT IN (%s)", uintList(running))
+			}
+			res.Deleted[key] = deleteByTime("task_runs", "created_at", cutoff, where)
+			touch["task_runs"] = true
 		}
 	}
 
