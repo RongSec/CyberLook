@@ -34,15 +34,36 @@ func ComputeAgentVersion() string { return agentver.Version }
 // 覆盖全部架构，五份控制文件副本的内容差异不再参与"是否需要升级"的判断。
 func AgentVersionFor(arch string) string { return agentver.Version }
 
-// InitDB 初始化 PostgreSQL 连接
+// InitDB 初始化 PostgreSQL 连接。
+//
+// 必须带重试：机器重启/容器编排时 server 可能先于 postgres 就绪，
+// 旧实现失败后"仅告警、服务照起"，结果 DB 池 closed 十几个小时——
+// 页面正常、health 正常，唯独登录报"用户名或密码错误"（查询失败的误导文案），
+// 实测一次误伤 12 小时。现在 5s×30 次等待 PG 就绪，耗尽才返回错误。
 func InitDB(dsn string) error {
 	var err error
-	DB, err = gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Warn),
-	})
+	var db *gorm.DB
+	for attempt := 1; attempt <= 30; attempt++ {
+		db, err = gorm.Open(postgres.Open(dsn), &gorm.Config{
+			Logger: logger.Default.LogMode(logger.Warn),
+		})
+		if err == nil {
+			if sqlDB, pingErr := db.DB(); pingErr == nil {
+				if pingErr = sqlDB.Ping(); pingErr == nil {
+					break
+				}
+				err = pingErr
+			} else {
+				err = pingErr
+			}
+		}
+		log.Printf("[db] PostgreSQL 未就绪（第 %d/30 次）：%v，5 秒后重试", attempt, err)
+		time.Sleep(5 * time.Second)
+	}
 	if err != nil {
 		return err
 	}
+	DB = db
 	// 连接池配置（防止 database is closed）
 	sqlDB, err := DB.DB()
 	if err == nil {
