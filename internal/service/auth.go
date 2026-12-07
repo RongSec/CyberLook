@@ -10,6 +10,7 @@ import (
 	"asset-platform/internal/model"
 
 	"github.com/golang-jwt/jwt/v5"
+	"gorm.io/gorm"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -36,9 +37,15 @@ func Login(username, password, ip string) (string, error) {
 	}
 	var user model.User
 	if err := config.DB.Where("username = ?", username).First(&user).Error; err != nil {
-		log.Printf("[login] 查询失败 username=%q err=%v", username, err)
-		RecordLoginFail(username, ip)
-		return "", errors.New("用户名或密码错误")
+		// 区分两种失败：查询失败 ≠ 凭据错误。之前 DB 假死时用户被
+		// "用户名或密码错误"误导排障方向，还会白积累失败次数。
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			log.Printf("[login] 无此用户 username=%q", username)
+			RecordLoginFail(username, ip)
+			return "", errors.New("用户名或密码错误")
+		}
+		log.Printf("[login] 数据库异常 username=%q err=%v", username, err)
+		return "", errors.New("登录服务暂时不可用（数据库异常），请稍后再试")
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)); err != nil {
 		log.Printf("[login] 密码校验失败 username=%q hashLen=%d err=%v", username, len(user.PasswordHash), err)

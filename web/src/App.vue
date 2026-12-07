@@ -1,5 +1,8 @@
 <template>
   <n-config-provider :theme="currentTheme" :theme-overrides="themeOverrides" :locale="zhCN" :date-locale="dateZhCN">
+    <div v-if="dbDown" class="db-banner">
+      ⚠ 数据库连接异常：登录与数据接口暂不可用，页面数据可能不是最新，请稍后再试或重启服务端
+    </div>
     <n-message-provider>
       <n-dialog-provider>
         <router-view v-slot="{ Component }">
@@ -13,9 +16,25 @@
 </template>
 
 <script setup>
-import { computed, watch } from 'vue'
+import { computed, watch, ref, onMounted, onUnmounted } from 'vue'
 import { NConfigProvider, NMessageProvider, NDialogProvider, darkTheme, lightTheme, zhCN, dateZhCN } from 'naive-ui'
 import { useThemeStore } from './store/theme'
+
+// 数据库可用性横幅：health 的 db 字段如实反映 PG 可达性（12-07 事故：DB 假死
+// 12 小时页面一切正常，只有登录误导）。30s 轮询一次，失败也连续探测直到恢复。
+const dbDown = ref(false)
+let dbTimer = null
+async function checkDb() {
+  try {
+    const r = await fetch('/api/health', { cache: 'no-store' })
+    const j = await r.json()
+    dbDown.value = j.db === false
+  } catch {
+    dbDown.value = true
+  }
+}
+onMounted(() => { checkDb(); dbTimer = setInterval(checkDb, 30000) })
+onUnmounted(() => { if (dbTimer) clearInterval(dbTimer) })
 
 const themeStore = useThemeStore()
 const currentTheme = computed(() => themeStore.theme === 'dark' ? darkTheme : lightTheme)
@@ -136,5 +155,18 @@ html.theme-light #app {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.45);
+}
+
+.db-banner {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  z-index: 9999;
+  padding: 10px 16px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: #fff;
+  background: #b45309;
+  box-shadow: 0 2px 8px rgba(0,0,0,.25);
 }
 </style>

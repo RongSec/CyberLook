@@ -1,9 +1,12 @@
 package api
 
 import (
+	"asset-platform/internal/config"
 	"asset-platform/internal/middleware"
 	"asset-platform/internal/version"
+	"context"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -46,8 +49,24 @@ func RegisterRoutes(r *gin.Engine) {
 
 	// 需登录的接口
 	// 健康检查（updater 边车调用，无需认证）
+	// 健康检查（updater 边车调用，无需认证）。
+	// db 字段如实反映数据库可达性：之前 DB 池 closed 时 health 照样 ok，
+	// 监控形同虚设（一次 12 小时假死没人发现）。HTTP 保持 200，避免把
+	// 容器 healthcheck 变成重启循环；前端读 db 字段打全局横幅。
 	r.GET("/api/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"ok": true, "version": version.Version})
+		dbOK := false
+		if config.DB != nil {
+			if sqlDB, err := config.DB.DB(); err == nil {
+				ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+				if pingErr := sqlDB.PingContext(ctx); pingErr == nil {
+					dbOK = true
+				} else {
+					_ = cancel
+				}
+				cancel()
+			}
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "version": version.Version, "db": dbOK})
 	})
 
 	auth := r.Group("/api")
