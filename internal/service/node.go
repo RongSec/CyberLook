@@ -165,3 +165,23 @@ func GetNodeTasks(nodeID uint) []model.ScanTask {
 func ReportNodeResults(taskID uint, results []scanner.ScanResult) error {
 	return ingestResults(taskID, results)
 }
+
+// StartNodeReaper 节点离线 reaper：心跳超过 3 分钟未到的节点置 offline。
+// 12-08 事故：节点 25 断联 2 天 DB 里仍显示 online——状态是摆设。
+// 心跳恢复时 Heartbeat handler 会置回 online。
+func StartNodeReaper() {
+	go func() {
+		for {
+			time.Sleep(time.Minute)
+			if config.DB == nil {
+				continue
+			}
+			res := config.DB.Model(&model.Node{}).
+				Where("status = 'online' AND last_heartbeat < now() - interval '3 minutes'").
+				Update("status", "offline")
+			if res.RowsAffected > 0 {
+				log.Printf("[节点] %d 个节点心跳超时，已标记 offline", res.RowsAffected)
+			}
+		}
+	}()
+}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"time"
 	"encoding/json"
 	"log"
 	"net"
@@ -69,7 +70,11 @@ func Heartbeat(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	// 记录上报的版本 + config.db 的 project 列表
+	// 记录上报的版本 + config.db 的 project 列表；心跳恢复即置回 online
+	// （12-08 事故：节点断联 2 天 DB 里还挂着 online——reaper 置 offline 后，
+	// 这里是唯一能把状态翻回来的入口）
+	config.DB.Model(&model.Node{}).Where("id = ?", id).
+		Updates(map[string]interface{}{"status": "online", "last_heartbeat": time.Now()})
 	if req.Version != "" {
 		config.DB.Model(&model.Node{}).Where("id = ?", id).Update("agent_version", req.Version)
 	}

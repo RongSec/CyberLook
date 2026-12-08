@@ -16,4 +16,7 @@ package agentver
 //
 // agent-2：扫描结果新增 pageSimhash（节点侧算页面指纹）。老 agent 不带这个字段，
 // 服务端会退回标题语义判定——能识别中英同义，但少了"页面是否真变"这一重证据。
-const Version = "agent-2"
+//
+// agent-3：注册 401（服务端重启清空内存令牌）时用 default-token 兜底自愈，
+// 修复节点陷入 401 死循环两天无人发现的形态。
+const Version = "agent-3"

@@ -1324,13 +1324,8 @@ func localIP() string {
 	return conn.LocalAddr().(*net.UDPAddr).IP.String()
 }
 
-func register() error {
-	// 已在本机保存过节点 ID + 长期令牌：直接复用，跳过注册
-	// （加入令牌是一次性的，重启后不能再用）
-	if nodeID > 0 && nodeToken != "" {
-		return nil
-	}
-	body, _ := json.Marshal(map[string]string{"name": *nodeName, "ip": localIP(), "token": *token, "version": myVersion})
+func registerOnce(tk string) error {
+	body, _ := json.Marshal(map[string]string{"name": *nodeName, "ip": localIP(), "token": tk, "version": myVersion})
 	resp, err := http.Post(*serverURL+"/api/nodes/register", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -1355,6 +1350,25 @@ func register() error {
 		saveNodeToken(node.ID, node.Token)
 	}
 	return nil
+}
+
+func register() error {
+	// 已在本机保存过节点 ID + 长期令牌：直接复用，跳过注册
+	// （加入令牌是一次性的，重启后不能再用）
+	if nodeID > 0 && nodeToken != "" {
+		return nil
+	}
+	err := registerOnce(*token)
+	// 兜底：加入令牌是 server 内存态（5 分钟、一次性），server 重启即全部失效。
+	// 12-08 事故实测：节点 25 陷入 401 死循环两天。内网节点（私网来源 +
+	// 服务端未禁 default-token）允许用 default-token 兜底注册，服务端有双重校验。
+	if err != nil && strings.Contains(err.Error(), "HTTP 401") && *token != "default-token" {
+		log.Printf("[节点] 加入令牌被拒（服务端可能已重启导致内存令牌失效），尝试 default-token 兜底注册（仅限内网）")
+		if err2 := registerOnce("default-token"); err2 == nil {
+			return nil
+		}
+	}
+	return err
 }
 
 func heartbeatLoop() {
