@@ -12,7 +12,8 @@ package service
 //   diff    → 留在待处置，等人工核对；
 //   unclear → 同上，不猜。
 //
-// 标题之后再次变化会清空 verdict（见 task.go 合并处），等待下一轮仲裁。
+// 标题之后再次变化会清空 verdict（task.go 扫描合并处 + aiident.go AI 写回处），
+// 等待下一轮仲裁。
 
 import (
 	"context"
@@ -20,6 +21,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"asset-platform/internal/config"
@@ -31,6 +33,14 @@ import (
 
 // arbiterBatch 每轮最多仲裁的条数：控制成本，跑不完下一轮继续。
 const arbiterBatch = 8
+
+// arbiterFailMax 同一服务连续仲裁失败几次后落 unclear 终态。
+// 调用失败的记录不写 checked_at（下轮重试），但如果它一直失败会永久占住
+// 待仲裁队列头部（每次取同一批），把后面的积压全卡死——所以连续失败到上限就
+// 落 unclear 交给人工，和模型答"拿不准"的语义一致。
+const arbiterFailMax = 2
+
+var arbiterFails sync.Map // serviceID(uint) -> 连续失败次数(int)
 
 // StartIdentityArbiter 启动仲裁循环（服务端启动时 goroutine 调一次）。
 func StartIdentityArbiter() {
@@ -50,32 +60,56 @@ func StartIdentityArbiter() {
 	log.Printf("[identity] 模型仲裁线程已启动（规则判不下来的变更由模型兜底）")
 }
 
-// pendingIdentityRows 取一批待仲裁记录（规则判不同、模型还没给结论）。
-func pendingIdentityRows() []model.Service {
+// pendingIdentityRows 取一批待仲裁记录（规则判不同、模型还没给结论），
+// 同时把规则就能结案的记录就地结案：
+//   - 规则已判同（指纹/标题同义）→ 写 verdict=same（与模型仲裁 same 的处置一致）；
+//   - 一侧是占位串（HTTP/404/localhost/默认页）→ 不调模型，只写 checked_at + note（verdict 留空）。
+//
+// 不结案的话它们永远排在最前面（Order last_seen DESC）被反复捞出又丢弃，
+// 批次永远凑不出来 → 整个仲裁线程空转卡死：12-22 起 317 条待仲裁积压、
+// identity_checked_at 停在 12-21 21:33 UTC 就是这个原因。
+// 返回 (可交给模型的 rows, 本轮规则结案条数)。
+func pendingIdentityRows() ([]model.Service, int) {
 	var rows []model.Service
 	config.DB.Where(
 		`confirmed = ? AND confirmed_title <> '' AND title <> ''
 		 AND confirmed_title <> title
-		 AND (identity_verdict = '' OR identity_verdict IS NULL)`, true).
+		 AND (identity_verdict = '' OR identity_verdict IS NULL)
+		 AND identity_checked_at IS NULL`, true).
 		Order("last_seen DESC").Limit(arbiterBatch).Find(&rows)
-	// 规则已经判同的（历史遗留 verdict 空）不需要仲裁
-	out := rows[:0]
+	out := make([]model.Service, 0, len(rows))
+	resolved := 0
+	now := time.Now()
 	for _, r := range rows {
 		if scanner.SameSystem(r.ConfirmedTitle, r.Title, r.ConfirmedSimhash, r.PageSimhash) {
-			continue // 规则已判同
+			// 规则已判同：直接结案成 same
+			config.DB.Model(&model.Service{}).Where("id = ?", r.ID).Updates(map[string]interface{}{
+				"identity_verdict":      "same",
+				"identity_verdict_note": "规则判定同系统（未调用模型）",
+				"identity_checked_at":   now,
+			})
+			resolved++
+			continue
 		}
 		// 一侧是占位串（HTTP/404/localhost/默认页）的交给规则层：
 		// 基线占位+新值有名字 = 识别补全（task.go 已自动换基线）；
 		// 新值占位 = 沿用旧值。都不是"模型该裁"的问题。
+		// 写 checked_at（verdict 留空）把它从待仲裁队列里摘掉；
+		// 标题之后再变（task.go / aiident.go 清 verdict 时会连 checked_at 一起清）会重新入队。
 		if scanner.GenericTitle(r.ConfirmedTitle) || scanner.GenericTitle(r.Title) {
+			config.DB.Model(&model.Service{}).Where("id = ?", r.ID).Updates(map[string]interface{}{
+				"identity_verdict_note": "占位标题，无需模型仲裁（规则层处置）",
+				"identity_checked_at":   now,
+			})
+			resolved++
 			continue
 		}
 		out = append(out, r)
 	}
-	return out
+	return out, resolved
 }
 
-// runArbiterRound 仲裁一轮，返回处理条数。
+// runArbiterRound 仲裁一轮，返回处理条数（含规则就地结案）。
 func runArbiterRound() int {
 	if config.DB == nil {
 		return 0
@@ -83,24 +117,42 @@ func runArbiterRound() int {
 	if len(llm.AvailableProfiles()) == 0 {
 		return 0 // 没配 LLM：保持现状（留在待处置），不猜
 	}
-	rows := pendingIdentityRows()
+	rows, n := pendingIdentityRows()
 	if len(rows) == 0 {
-		return 0
+		return n
 	}
-	n := 0
 	for i := range rows {
 		svc := rows[i]
 		verdict, note, err := arbitrateOne(&svc)
 		now := time.Now()
-		up := map[string]interface{}{"identity_checked_at": now}
 		if err != nil {
-			// 调用失败：不落 verdict，下一轮重试；但记 note 方便排查
-			up["identity_verdict_note"] = truncateStr("仲裁失败: "+err.Error(), 200)
-			config.DB.Model(&model.Service{}).Where("id = ?", svc.ID).Updates(up)
+			// 调用失败：不落 verdict，也不写 identity_checked_at（待仲裁查询要求
+			// checked_at IS NULL，写了就再也不会重试），下一轮重试；只记 note 方便排查。
+			// 连续失败到 arbiterFailMax 次 → 落 unclear 终态交给人工，避免死占队头。
+			fv, _ := arbiterFails.LoadOrStore(svc.ID, 0)
+			failN := fv.(int) + 1
+			arbiterFails.Store(svc.ID, failN)
+			if failN >= arbiterFailMax {
+				arbiterFails.Delete(svc.ID)
+				config.DB.Model(&model.Service{}).Where("id = ?", svc.ID).Updates(map[string]interface{}{
+					"identity_verdict":      "unclear",
+					"identity_verdict_note": truncateStr(fmt.Sprintf("仲裁连续失败 %d 次: %v", failN, err), 200),
+					"identity_checked_at":   now,
+				})
+				n++
+				log.Printf("[identity] #%d %s:%d 仲裁连续失败 %d 次，落 unclear 交人工（%v）", svc.ID, svc.IP, svc.Port, failN, err)
+			} else {
+				config.DB.Model(&model.Service{}).Where("id = ?", svc.ID).
+					Update("identity_verdict_note", truncateStr("仲裁失败: "+err.Error(), 200))
+			}
 			continue
 		}
-		up["identity_verdict"] = verdict
-		up["identity_verdict_note"] = truncateStr(note, 200)
+		arbiterFails.Delete(svc.ID)
+		up := map[string]interface{}{
+			"identity_checked_at":   now,
+			"identity_verdict":      verdict,
+			"identity_verdict_note": truncateStr(note, 200),
+		}
 		switch verdict {
 		case "same":
 			if scanner.GenericTitle(svc.ConfirmedTitle) && !scanner.GenericTitle(svc.Title) {

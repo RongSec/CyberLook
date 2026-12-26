@@ -19,6 +19,7 @@ import (
 	"asset-platform/internal/target"
 	"asset-platform/internal/tasklog"
 
+	"gorm.io/gorm/clause"
 )
 
 // 超时（毫秒）：默认 1500ms，允许 50ms ~ 30s。
@@ -618,6 +619,7 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 			upd["identity_verdict"] = ""
 			upd["identity_verdict_note"] = ""
 			upd["identity_checked_at"] = nil
+			upd["ai_checked_at"] = nil // 新标题要重新过 AI 识别
 		}
 		if err := config.DB.Model(&svc).Updates(upd).Error; err != nil {
 			log.Printf("[入库] 服务 %s:%d 更新失败: %v", ip, p.Port, err)
@@ -663,7 +665,10 @@ func ingestService(ip string, p scanner.ScanResult, taskID uint) {
 	// 送不送 AI，由引擎按证据来源给的标记决定（产品名缺失 / 只来自协议名、证书、HTTP 头、标题）。
 	// 这里不再用"标题正则判清晰度"做闸门——那既会漏（标题像样但其实是默认页），
 	// 也会误伤（合法产品名被当成垃圾）。
-	if needAI {
+	// 已经 AI 判过终态（ai_checked_at 非空）且标题没变的，不再重复送：
+	// 之前每次重跑都会把同一批旧服务重新塞进队列，占满「每轮 2000 条」即时额度
+	// （12-22 那轮 876 条「已达识别上限，跳过」就是被旧服务刷掉的）。
+	if needAI && (notFound || titleChanged || svc.AiCheckedAt == nil) {
 		EnqueueAIIdentify(taskID, ip, p.Port)
 	}
 }
@@ -684,12 +689,18 @@ func ingestResults(taskID uint, results []scanner.ScanResult) error {
 
 	now := time.Now()
 	for ip, ports := range byIP {
-		// 快照
+		// 快照：每个 (task_id, ip) 一行（先有唯一索引 idx_scan_snapshots_task_ip）。
+		// 节点扫一个 IP 会按批多次上报结果，之前每批都 INSERT 一条，同一 (task,ip)
+		// 飙出几十上百行（85034 行只覆盖 1823 个 (task,ip)，最多单 IP 135 条）——
+		// 这里改成按 (task_id, ip) upsert，后一批覆盖前一批的开放端口与时间。
 		openPorts, _ := json.Marshal(ports)
 		snapshot := model.ScanSnapshot{
 			TaskID: taskID, IP: ip, IsAlive: true, OpenPorts: string(openPorts), ScannedAt: now,
 		}
-		if err := config.DB.Create(&snapshot).Error; err != nil {
+		if err := config.DB.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "task_id"}, {Name: "ip"}},
+			DoUpdates: clause.AssignmentColumns([]string{"is_alive", "open_ports", "scanned_at"}),
+		}).Create(&snapshot).Error; err != nil {
 			return err
 		}
 

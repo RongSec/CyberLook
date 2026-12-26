@@ -457,11 +457,13 @@ func CompleteUnit(taskID, nodeID uint, ip string, probesDone, openFound, identif
 		}
 		return
 	}
-	RequeueOrIsolate(taskID, ip, now)
+	RequeueOrIsolate(taskID, ip, now, "执行失败")
 }
 
 // RequeueOrIsolate 把单元打回队列：attempts<上限 → pending，否则 failed_unit。
-func RequeueOrIsolate(taskID uint, ip string, now time.Time) {
+// reason 写进隔离日志：之前所有路径都写「三次租约过期」，节点报「目标展开后为空」
+// 被隔离的 IP 也写成租约过期，排查时完全对不上。
+func RequeueOrIsolate(taskID uint, ip string, now time.Time, reason string) {
 	var u model.TaskUnit
 	if err := config.DB.Where("task_id = ? AND ip = ?", taskID, ip).First(&u).Error; err != nil {
 		return
@@ -477,7 +479,7 @@ func RequeueOrIsolate(taskID uint, ip string, now time.Time) {
 		"status": st, "node_id": 0, "session_id": 0, "lease_expire": nil, "updated_at": now,
 	})
 	if st == model.UnitFailedUnit {
-		tasklog.AppendTS(taskID, "[队列] IP %s 三次租约过期已隔离（failed_unit）", ip)
+		tasklog.AppendTS(taskID, "[队列] IP %s 累计 %d 次%s已隔离（failed_unit）", ip, u.Attempts, reason)
 	}
 }
 

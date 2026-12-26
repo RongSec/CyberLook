@@ -100,7 +100,9 @@ type Service struct {
 	// Activity 活跃/睡眠：active 本次扫到过；sleeping 连续 3 次扫不到（不删除记录）
 	Activity string `gorm:"column:activity;default:active;index" json:"activity"`
 	// LastMissTask 最近一次被计缺席的任务，保证「一次扫描只计一次」
-	LastMissTask int64  `gorm:"column:last_miss_task;default:0" json:"-"`
+	LastMissTask int64 `gorm:"column:last_miss_task;default:0" json:"-"`
+	// LastMissRun 最近一次被计缺席的执行轮次（task_runs.id）：同一任务重跑每一轮都该计数
+	LastMissRun int64 `gorm:"column:last_miss_run_id;default:0" json:"-"`
 	Confirmed    bool   `gorm:"column:confirmed;default:false" json:"confirmed"`
 	// ConfirmedTitle 该端口确认时的标题基线（端口级）。
 	// 之前基线只有 assets.confirmed_title 一个值（IP 级），多端口 IP 必然互相误判成"新变更"，
@@ -139,7 +141,9 @@ type HostState struct {
 	Alive      bool      `gorm:"column:alive;default:true" json:"alive"`
 	MissCount  int       `gorm:"column:miss_count;default:0" json:"missCount"`
 	LastTaskID int64     `gorm:"column:last_task_id;default:0" json:"lastTaskId"`
-	UpdatedAt  time.Time `gorm:"column:updated_at" json:"updatedAt"`
+	// LastRunID 最近一次已结算的执行轮次（task_runs.id）；同一 run 重复收尾幂等跳过
+	LastRunID int64     `gorm:"column:last_run_id;default:0" json:"-"`
+	UpdatedAt time.Time `gorm:"column:updated_at" json:"updatedAt"`
 }
 
 func (HostState) TableName() string { return "host_states" }

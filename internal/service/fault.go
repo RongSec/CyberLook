@@ -178,7 +178,7 @@ func RescheduleOrphanShards() int {
 			config.DB.Where("task_id = ? AND node_id = ? AND status = ?", s.TaskID, s.NodeID, model.UnitLeased).Find(&units)
 			now := time.Now()
 			for _, u := range units {
-				RequeueOrIsolate(s.TaskID, u.IP, now)
+				RequeueOrIsolate(s.TaskID, u.IP, now, "节点离线")
 			}
 			config.DB.Model(&model.AgentTask{}).Where("id = ?", s.ID).
 				Updates(map[string]interface{}{

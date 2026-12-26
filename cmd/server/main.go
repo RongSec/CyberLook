@@ -77,6 +77,7 @@ func main() {
 		service.CleanupOldFaults()       // 启动时先清一次
 		service.CleanupOrphanPipelines() // 清理崩溃残留的孤儿断点
 		service.PurgeDetachedUnits()     // 清掉没有任务行的队列单元（历史残留）
+		service.PurgeExcludedTaskUnits() // 免扫清单里的 IP 不该留在队列里（存量僵尸单元：领到→展开为空→三次失败隔离）
 		service.StartIdentityArbiter()   // 规则判不下来的变更，由模型兜底仲裁
 		service.StartNodeReaper()        // 心跳超时节点置 offline（心跳恢复自动回 online）
 		// 上一版每次渲染都新建 chromium profile，被 kill 时会留在 /tmp；启动时扫一遍

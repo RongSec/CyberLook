@@ -2,10 +2,20 @@
 # 如果 .env 里有 COMPOSE_PROJECT_NAME，会覆盖这里的值
 name: asset-platform
 
+# 容器日志轮转：默认 json-file 驱动不限制体积，asset-server 的 json.log 曾涨到 544MB，
+# 硬关机后日志中间留下 NUL 坏块，`docker logs` 只能读到坏块之前（后面的日志只能直读文件）。
+# 统一限制 50MB × 3 份，每个服务都挂上。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:16-alpine
     container_name: asset-postgres
+    logging: *default-logging
     restart: always
     environment:
       POSTGRES_USER: asset
@@ -22,6 +32,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: asset-redis
+    logging: *default-logging
     restart: always
     command: redis-server --appendonly yes
     volumes:
@@ -38,6 +49,7 @@ services:
     # REGISTRY 用于内网私有源（如 harbor），需事先把镜像同步过去。
     image: ${REGISTRY:-docker.io/rongsec}/cyberlook:${APP_VERSION:-latest}
     container_name: asset-server
+    logging: *default-logging
     restart: always
     ports:
       # 宿主端口可改（.env 里 HOST_PORT=），容器内始终 18888。
@@ -70,6 +82,7 @@ services:
   updater:
     image: ${REGISTRY:-docker.io/rongsec}/cyberlook-updater:${APP_VERSION:-latest}
     container_name: asset-updater
+    logging: *default-logging
     restart: always
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -86,6 +99,7 @@ services:
   agent:
     image: ${REGISTRY:-docker.io/rongsec}/cyberlook-agent:${APP_VERSION:-latest}
     container_name: asset-agent
+    logging: *default-logging
     restart: always
     # network_mode: host
     command: ["/app/scope-agent", "-server", "http://server:18888", "-name", "node-docker-1"]

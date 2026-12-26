@@ -79,9 +79,10 @@ const confidentEnough = 80
 // 超过这个值基本可以认定 CDP 卡死，销毁浏览器实例收敛。
 const aiIdentifyTimeout = 150 * time.Second
 
-// aiIdentifyMaxPerTask 每个任务最多识别多少条服务。
-// 历史值 100 导致上万 web 端口只有前 100 条走识别，其余静默丢弃。
-// 现在默认 2000，可用环境变量 AI_IDENTIFY_MAX_PER_TASK 覆盖。
+// aiIdentifyMaxPerTask 每轮执行「扫描时即时入队」最多送多少条识别（按执行轮次计数，
+// StartTaskRun 会重置）。历史值 100 导致上万 web 端口只有前 100 条走识别，其余静默丢弃。
+// 现在默认 2000，可用环境变量 AI_IDENTIFY_MAX_PER_TASK 覆盖；超出的由 aiQueueFeeder
+// 从库里 ai_need 且未识别过的记录继续补（不丢，只是不占即时通道）。
 func aiIdentifyMaxPerTask() int {
 	if v := os.Getenv("AI_IDENTIFY_MAX_PER_TASK"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -113,6 +114,9 @@ var (
 
 	aiCountMu sync.Mutex
 	aiCount   = map[uint]int{}
+	// aiCapWarned 本轮是否已经打过「即时入队达上限」提示（每轮只提示一次，
+	// 之前每跳过一条刷一行日志：12-22 那轮 876 行把真日志全淹了）。
+	aiCapWarned = map[uint]bool{}
 )
 
 // TitleClear 只做"输入是否为空"这种结构性判断，**不做内容判定**。
@@ -142,18 +146,32 @@ func TitleClear(title string) bool {
 	return hasWord
 }
 
+// ResetAIIdentifyCount 重置某任务的「本轮即时入队」计数（新一次执行开始时调用）。
+// 之前 aiCount 是进程内 map 只增不减、重启才清零：任务重跑时额度早被上一轮占满。
+func ResetAIIdentifyCount(taskID uint) {
+	aiCountMu.Lock()
+	delete(aiCount, taskID)
+	delete(aiCapWarned, taskID)
+	aiCountMu.Unlock()
+}
+
 // EnqueueAIIdentify 把一次待识别的服务塞进队列（异步，不阻塞扫描）
 func EnqueueAIIdentify(taskID uint, ip string, port int) {
 	if len(llm.AvailableProfiles()) == 0 || !AIServiceIdentifyEnabled() {
 		return
 	}
+	maxPerTask := aiIdentifyMaxPerTask()
 	aiCountMu.Lock()
-	if aiCount[taskID] >= aiIdentifyMaxPerTask() {
-		n := aiCount[taskID]
+	if aiCount[taskID] >= maxPerTask {
+		warn := !aiCapWarned[taskID]
+		aiCapWarned[taskID] = true
 		aiCountMu.Unlock()
-		// 不再静默丢弃：显式记日志，便于发现"识别只跑了前 N 条"
-		log.Printf("[ai-ident] 任务 #%d 已达识别上限 %d 条，跳过 %s:%d（可用 AI_IDENTIFY_MAX_PER_TASK 调整）",
-			taskID, n, ip, port)
+		if warn {
+			// 只是「即时入队」达上限：剩下的由 aiQueueFeeder 每 5 秒从库里补（ai_need 且未判过），
+			// 不会丢。所以每轮只提示一次，不逐条刷日志。
+			log.Printf("[ai-ident] 任务 #%d 本轮即时入队已达上限 %d 条，其余目标由库内待识别队列补给（AI_IDENTIFY_MAX_PER_TASK 可调）",
+				taskID, maxPerTask)
+		}
 		return
 	}
 	aiCount[taskID]++
@@ -1726,6 +1744,13 @@ func ApplyIdentResult(svc model.Service, r IdentResult) bool {
 		if strings.TrimSpace(svc.Title) != "" {
 			updates["prev_title"] = svc.Title // 供「新变更」标签
 		}
+		// 标题被 AI 改名了：之前基于旧标题做的身份仲裁结论（diff/unclear）作废。
+		// 之前只有扫描合并路径（task.go）改标题时清 verdict，AI 写回不清：
+		// 例如 nginx → Envoy Proxy 之后仍挂着「Envoy 与 nginx 是不同产品」的 diff，
+		// 待处置里一直是"新变更"。清空后 identityarbiter 会拿新标题重新判。
+		updates["identity_verdict"] = ""
+		updates["identity_verdict_note"] = ""
+		updates["identity_checked_at"] = nil
 		titleWritten = true
 		changed = true
 	}
