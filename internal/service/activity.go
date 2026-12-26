@@ -94,13 +94,20 @@ func SettleActivityForTask(taskID uint) {
 		Port int
 	}
 	var rows []row
-	q := config.DB.Model(&model.Service{}).Select("ip::text AS ip, port").
+	// 注意必须用 host(ip) 而不是 ip::text：真实库 services.ip 是 inet，
+	// inet::text 会带上 /32 掩码（"10.0.0.10/32"），和 task_units 里的
+	// "10.0.0.10" 永远对不上 → 本轮扫到的端口全被当成「没扫到」，
+	// 每轮结算都把正常主机判失联、服务 miss_count 一路涨到睡眠
+	// （单测库 AutoMigrate 出来是 text 列，所以这类问题只在真库复验时暴露）。
+	q := config.DB.Model(&model.Service{}).Select("host(ip) AS ip, port").
 		Where("last_task_id = ?", taskID)
 	if since != nil {
 		// 只认本轮扫到的：老数据 last_task_id 也是本任务，但 last_seen 是上几轮的
 		q = q.Where("last_seen >= ?", *since)
 	}
-	q.Scan(&rows)
+	if err := q.Scan(&rows).Error; err != nil {
+		log.Printf("[活跃度] 任务 #%d 结算查询本轮存活端口失败：%v", taskID, err)
+	}
 	for _, r := range rows {
 		if alivePorts[r.IP] == nil {
 			alivePorts[r.IP] = map[int]bool{}

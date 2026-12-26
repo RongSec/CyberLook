@@ -43,6 +43,15 @@ func setupActivityDB(t *testing.T) {
 		t.Fatalf("AutoMigrate 失败: %v", err)
 	}
 	db.Exec("TRUNCATE assets, services, host_states, task_units, scan_tasks, task_runs RESTART IDENTITY")
+	// 真实库 services.ip / host_states.ip 是 inet（迁移 002 改的），AutoMigrate 建出来却是 text。
+	// 两种列对 ::text 行为不同：inet::text 会带 /32 掩码（"10.99.0.2/32"），按文本精确比较会永远失配。
+	// 这里显式改回 inet，保证结算类测试跑在和生产一致的类型上（防「text 列下测试全绿、真库全错」）。
+	if err := db.Exec("ALTER TABLE services ALTER COLUMN ip TYPE inet USING ip::inet").Error; err != nil {
+		t.Fatalf("services.ip 改 inet 失败: %v", err)
+	}
+	if err := db.Exec("ALTER TABLE host_states ALTER COLUMN ip TYPE inet USING ip::inet").Error; err != nil {
+		t.Fatalf("host_states.ip 改 inet 失败: %v", err)
+	}
 }
 
 func newTask(t *testing.T, name string) model.ScanTask {
